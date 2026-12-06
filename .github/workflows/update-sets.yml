@@ -1,0 +1,51 @@
+name: Update Sets Index
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 6 * * *'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-sets
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Collect set.json of all repos
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          org="${GITHUB_REPOSITORY%%/*}"
+          pages="https://$(echo "$org" | tr '[:upper:]' '[:lower:]').github.io"
+          mkdir -p sets publish
+          gh api --paginate "orgs/$org/repos?type=public" -q '.[] | select(.archived | not) | .name' | sort > repos.txt
+          while read -r repo; do
+            url="$pages/$repo/"
+            if curl -sSfL --retry 3 --retry-all-errors -o "sets/$repo.json" "${url}info/set.json" 2>/dev/null \
+              && jq -e --arg id "$repo" '.id == $id' "sets/$repo.json" >/dev/null; then
+              jq --arg url "$url" '. + {url: $url}' "sets/$repo.json" > "sets/$repo.tmp" && mv "sets/$repo.tmp" "sets/$repo.json"
+              echo "set: $repo"
+            else
+              rm -f "sets/$repo.json"
+              echo "skip: $repo"
+            fi
+          done < repos.txt
+          count=$(find sets -name '*.json' | wc -l)
+          [ "$count" -gt 0 ] || { echo "No set found"; exit 1; }
+          jq -s --arg generated "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            '{version: 1, generated: $generated, sets: sort_by(.id)}' sets/*.json > publish/sets.json
+          echo "$count sets"
+          cat publish/sets.json
+
+      - name: Publish sets.json
+        uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: ./publish
+          publish_branch: sets
+          force_orphan: true
